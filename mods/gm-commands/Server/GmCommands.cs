@@ -885,6 +885,46 @@ static class GmCommands
                 $"{(held.Item.Identified ? "" : ", unidentified")}: " +
                 (held.Item.Mods.Count == 0 ? "no mods" : string.Join("; ", held.Item.Mods.Select(ItemsFor(player).Mods.Describe))));
         })
+        .Add("item_level", "/item_level <1-100> (the held item's item level, nothing else changed)", async args =>
+        {
+            if (args.Length != 1 || !byte.TryParse(args[0], out byte level) || level is < 1 or > 100) throw new ArgumentException("item level 1 to 100");
+            await ChangeHeldItem(player, i => i with { ItemLevel = level }, $"item level {level}");
+        })
+        .Add("inventory_clear", "/inventory_clear (dev: removes every item from the main inventory, for scripted checks)", async _ =>
+        {
+            var items = ItemsOf(player);
+            var ids = items.Items(PlayerInventories.MainInventory).Select(i => i.Id).ToList();
+            foreach (uint id in ids) items.Remove(PlayerInventories.MainInventory, id);
+            await Send(player, InstanceItems.InventoryChange(PlayerInventories.InventoryId(PlayerInventories.MainInventory),
+                items.NextRevision(PlayerInventories.MainInventory), ids, []), $"0x00bf inventory 1: {ids.Count} item(s) removed");
+            await player.Commands!.Reply($"Removed {ids.Count} item(s)");
+        })
+        .Add("item_vestigial", "/item_vestigial (dev: switches the held item's Vestigial flag; no vestigial implicit is added)", async _ =>
+            await ChangeHeldItem(player, i => i with { Vestigial = !i.Vestigial }, "vestigial switched"))
+        .Add("item_dump", "/item_dump [inventory row, default 0: the main inventory; cursor] (one JSON line per item: id, inventory id, cell, base, item level, rarity, quality, states and mods, for scripted currency checks)", async args =>
+        {
+            byte row = args.Length == 0 ? PlayerInventories.MainInventory
+                : args[0].Equals("cursor", StringComparison.OrdinalIgnoreCase) ? PlayerInventories.Cursor : byte.Parse(args[0]);
+            var catalog = ItemsFor(player);
+            var placed = ItemsOf(player).Items(row);
+            if (placed.Count == 0) { await player.Commands!.Reply($"item_dump {row}: empty"); return; }
+            foreach (var p in placed)
+            {
+                var i = p.Item;
+                await player.Commands!.Reply("item_dump " + System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    id = p.Id, inventory = PlayerInventories.InventoryId(row), x = p.X, y = p.Y,
+                    name = i.NameWords.Count > 0 ? RollsFor(player).NameOf(i.NameWords) : null,
+                    @base = catalog.ByHash(i.TypeHash)?.Name, ilvl = i.ItemLevel, rarity = i.Rarity.ToString(),
+                    quality = i.Quality, altQuality = i.AlternateQualityType, stack = i.StackSize, identified = i.Identified,
+                    corrupted = i.Corrupted, mirrored = i.Mirrored, fractured = i.FracturedCount, influences = i.Influences.ToString(), vestigial = i.Vestigial, foulborn = i.Foulborn,
+                    sockets = i.Sockets.Count,
+                    socketColours = string.Concat(i.Sockets.Select(k => k.Colour.ToString()[0])),
+                    links = i.Links?.Select(l => (int)l).ToArray() ?? [], defenceRoll = (int)i.DefenceBaseRoll,
+                    mods = i.Mods.Select(m => new { section = m.Section.ToString(), id = catalog.Mods.ByHash(m.Hash)?.Id, values = m.Values }),
+                }));
+            }
+        })
         .Add("base_defence", "/base_defence [0 to 31] (show or set the held armour's shared defence base roll)", async args =>
         {
             if (ItemsOf(player).Items(PlayerInventories.Cursor) is not [var held, ..])
